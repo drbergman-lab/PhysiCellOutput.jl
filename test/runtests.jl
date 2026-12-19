@@ -117,6 +117,40 @@ const FIXTURE = joinpath(@__DIR__, "fixtures", "output")
         end
     end
 
+    @testset "unreadable snapshots are skipped" begin
+        mktempdir() do dir
+            folder = joinpath(dir, "output")
+            cp(FIXTURE, folder)
+            chmod(folder, 0o755; recursive=true) # fixtures may be read-only when the package is installed
+
+            # a requested data file is missing for one snapshot
+            rm(joinpath(folder, "output00000001_cells.mat"))
+            @test PhysiCellSnapshot(folder, 1; include_cells=true) === missing
+            seq = @test_logs (:warn, r"Skipped 1 unreadable snapshot\(s\) .* 1\.") PhysiCellSequence(folder; include_cells=true)
+            @test seq isa PhysiCellSequence
+            @test [s.index for s in seq.snapshots] == [0, 2]
+            @test [s.time for s in seq.snapshots] == [0.0, 2880.0]
+            @test all(!isempty(s.cells) for s in seq.snapshots)
+            data = cellDataSequence(seq, "total_volume")
+            @test data isa PhysiCellOutput.AgentDict
+            @test all(length(v.time) <= 2 for (_, v) in data)
+
+            # without cells requested, the same folder loads every snapshot and does not warn
+            seq = @test_logs PhysiCellSequence(folder)
+            @test [s.index for s in seq.snapshots] == [0, 1, 2]
+
+            # a truncated snapshot XML (e.g. a simulation stopped mid-write)
+            path_to_xml = pathToOutputXML(folder, 2)
+            bytes = read(path_to_xml)
+            write(path_to_xml, bytes[1:div(length(bytes), 2)])
+            @test PhysiCellSnapshot(folder, 2) === missing
+            seq = @test_logs (:warn, r"Skipped 1 unreadable snapshot\(s\) .* 2\.") PhysiCellSequence(folder)
+            @test [s.index for s in seq.snapshots] == [0, 1]
+            seq = @test_logs (:warn, r"Skipped 2 unreadable snapshot\(s\) .* 1, 2\.") PhysiCellSequence(folder; include_cells=true)
+            @test [s.index for s in seq.snapshots] == [0]
+        end
+    end
+
     @testset "lazy loaders + idempotency" begin
         seq = PhysiCellSequence(FIXTURE)
         loadCells!(seq)

@@ -39,6 +39,9 @@ afterward with a `load*!` function.
 
 If a requested file is missing, construction prints a message and returns `missing` rather
 than throwing, so you can probe a folder without wrapping every call in a `try`.
+A `PhysiCellSequence` skips any snapshot that comes back `missing` this way (for example, the
+last XML of a simulation stopped mid-write) and warns with the skipped indices, so use each
+snapshot's `index` field rather than its position in `sequence.snapshots`.
 
 ### Loading at construction
 

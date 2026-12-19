@@ -102,10 +102,27 @@ function PhysiCellSnapshot(folder::AbstractString, index::Union{Integer, Symbol}
         println("Could not find file $path_to_xml. Returning missing.")
         return missing
     end
-    xml_doc = parse_file(path_to_xml)
-    time = getSimpleContent(xml_doc, ["metadata","current_time"]) |> x->parse(Float64, x)
-    seconds_to_nanoseconds = x -> Nanosecond(round(Int, x * 1e9))
-    runtime = getSimpleContent(xml_doc, ["metadata", "current_runtime"]) |> x -> parse(Float64, x) |> seconds_to_nanoseconds
+    xml_doc = try
+        parse_file(path_to_xml)
+    catch e
+        e isa LightXML.XMLParseError || rethrow()
+        println("Could not parse $path_to_xml (it may be truncated or corrupted). Returning missing.")
+        return missing
+    end
+    #! read everything needed from the XML up front so the document is always freed, even if reading it throws
+    time, runtime, mesh = try
+        time = getSimpleContent(xml_doc, ["metadata","current_time"]) |> x->parse(Float64, x)
+        seconds_to_nanoseconds = x -> Nanosecond(round(Int, x * 1e9))
+        runtime = getSimpleContent(xml_doc, ["metadata", "current_runtime"]) |> x -> parse(Float64, x) |> seconds_to_nanoseconds
+        mesh = Dict{String, Vector{Float64}}()
+        if include_mesh
+            _loadMesh!(mesh, xml_doc)
+        end
+        time, runtime, mesh
+    finally
+        free(xml_doc)
+    end
+
     cells = DataFrame()
     if include_cells
         if _loadCells!(cells, filepath_base, cell_type_to_name_dict, labels) |> ismissing
@@ -120,11 +137,6 @@ function PhysiCellSnapshot(folder::AbstractString, index::Union{Integer, Symbol}
             return missing
         end
     end
-    mesh = Dict{String, Vector{Float64}}()
-    if include_mesh
-        _loadMesh!(mesh, xml_doc)
-    end
-
     attachments = physicellEmptyGraph()
     if include_attachments
         if _loadGraph!(attachments, "$(filepath_base)_attached_cells_graph.txt") |> ismissing
@@ -148,7 +160,6 @@ function PhysiCellSnapshot(folder::AbstractString, index::Union{Integer, Symbol}
             return missing
         end
     end
-    free(xml_doc)
     return PhysiCellSnapshot(String(folder), index, time, runtime, DataFrame(cells), substrates, mesh, attachments, spring_attachments, neighbors, Dict{Symbol,Any}())
 end
 
@@ -296,6 +307,9 @@ A sequence of PhysiCell snapshots loaded from a single output folder.
 By default, only the folder, index, and time are recorded for each `PhysiCellSnapshot` in the sequence.
 To include any of `cells`, `substrates`, `mesh`, `attachments`, `spring_attachments`, or `neighbors`, pass in the corresponding keyword argument as `true` (see below).
 
+Snapshots that cannot be read (for example, a truncated XML file or a missing data file that was requested) are skipped with a warning naming their indices.
+The remaining snapshots stay in index order, so use each snapshot's `index` field, not its position in `snapshots`, to identify it.
+
 # Constructor
 - `PhysiCellSequence(folder::AbstractString; kwargs...)`
 
@@ -361,10 +375,19 @@ function PhysiCellSequence(folder::AbstractString;
                                                    include_neighbors=include_neighbors)
 
     snapshots = PhysiCellSnapshot[]
+    skipped_indices = Int[]
     index = 0
     while isfile(pathToOutputXML(folder, index))
-        push!(snapshots, index_to_snapshot(index))
+        snapshot = index_to_snapshot(index)
+        if ismissing(snapshot)
+            push!(skipped_indices, index)
+        else
+            push!(snapshots, snapshot)
+        end
         index += 1
+    end
+    if !isempty(skipped_indices)
+        @warn "Skipped $(length(skipped_indices)) unreadable snapshot(s) in $folder with index(es) $(join(skipped_indices, ", ")). Use `snapshot.index` (not the position in `sequence.snapshots`) to identify each snapshot."
     end
     return PhysiCellSequence(String(folder), snapshots, cell_type_to_name_dict, labels, substrate_names, Dict{Symbol,Any}())
 end
