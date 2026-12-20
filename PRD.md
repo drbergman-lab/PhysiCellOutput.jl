@@ -74,14 +74,15 @@ The original PCMM `loader.jl` keyed `PhysiCellSnapshot`/`PhysiCellSequence` on a
 
 **Behavioral spec:**
 - The snapshot's file base is `joinpath(folder, indexToFilename(index))`.
-- If the snapshot XML file is missing, print a message and return `missing`.
+- If the snapshot XML file is missing, or cannot be parsed (e.g. truncated mid-write), print a message and return `missing`.
+- The XML document is freed on every path, including early `missing` returns and errors.
 - `time` and `runtime` are always read from XML at construction.
 - Each `include_*` flag, if `true`, loads the corresponding data; if that data's file is missing, print a message and return `missing`.
 - `show` prints folder + index, time, runtime, a per-field "NOT LOADED"/summary line for cells, substrates, mesh, and the three graphs, and a `Misc:` line (`NONE` or the sorted keys). (Contrast with PCMM's wrapper, which shows the `simulation_id`.)
 
 **Acceptance criteria:**
 - Constructing against a valid folder/index with no `include_*` flags yields a snapshot with populated `time`/`runtime` and empty data containers.
-- Missing XML → `missing` (with message), never an exception.
+- Missing or unparseable XML → `missing` (with message), never an exception.
 - `include_cells=true` populates `cells` with one column per label plus a `cell_type_name` column.
 
 ### Feature: `PhysiCellSequence`
@@ -102,10 +103,12 @@ The original PCMM `loader.jl` keyed `PhysiCellSnapshot`/`PhysiCellSequence` on a
 - Parses the `:initial` XML once and reads `cell_type_to_name_dict`, `labels`, and `substrate_names` from it, threading them into every snapshot (avoids re-parsing XML per snapshot). Substrate names are read regardless of `include_substrates`, so a later `loadSubstrates!(sequence)` finds them on the sequence and `substrateNames(sequence)`/`show` report them.
 - If the initial XML has no cell-type info (e.g. pruned output), print a message and return `missing`.
 - Iterates `index = 0, 1, 2, …` building a snapshot for each while `output{index}.xml` exists.
+- A snapshot that comes back `missing` (unparseable XML, or a requested data file absent) is skipped, and one `@warn` lists the skipped indices. The rest stay in index order; `snapshot.index`, not the position in `snapshots`, identifies each one.
 - `show` prints folder, number of snapshots, cell types, substrates, mesh info, and a `Misc:` line (`NONE` or the sorted keys).
 
 **Acceptance criteria:**
 - A folder with N `output*.xml` files yields a sequence of N snapshots in index order.
+- If k of those snapshots are unreadable, the sequence holds the other N − k, in index order, with a warning naming the k indices (never a `MethodError` from a `missing` in `snapshots`).
 - Metadata (labels, cell types, substrate names) is parsed once, not per snapshot.
 - `substrateNames(sequence)` is non-empty immediately after construction, and after `loadSubstrates!(sequence)` on a sequence constructed without `include_substrates`.
 
